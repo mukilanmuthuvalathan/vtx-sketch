@@ -5,8 +5,9 @@
 <h1 align="center">VTX Sketch</h1>
 
 <p align="center">
+  <strong>Live App:</strong> <a href="https://vtxsketch.vercel.app">https://vtxsketch.vercel.app</a><br/>
   <strong>Almost Everything–Style Story Prompt Video Editor</strong><br/>
-  210+ hand-drawn stroke animations • 75–200 visual long-form generation • 4 viral kinetic caption styles • Offline zero-API voiceover • Local FFmpeg H.264 MP4 export
+  210+ hand-drawn stroke animations • 75–200 visual long-form generation • 4 viral kinetic caption styles • Offline zero-API voiceover • 4K 60–120fps MP4 export
 </p>
 
 <p align="center">
