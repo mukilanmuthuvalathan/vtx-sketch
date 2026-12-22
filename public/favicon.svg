@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="fbg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2233"/>
+      <stop offset="100%" stop-color="#0B0D14"/>
+    </linearGradient>
+    <linearGradient id="fgold" x1="12" y1="10" x2="40" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="50%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#fbg)" stroke="url(#fgold)" stroke-width="2.5"/>
+  <path d="M11 49 C22 57, 44 55, 53 41" stroke="#38BDF8" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M13 15 L32 49 L32 35 L23 15 Z" fill="url(#fgold)"/>
+  <path d="M51 15 L32 49 L32 35 L41 15 Z" fill="#FFFFFF"/>
+  <circle cx="32" cy="31" r="2.6" fill="#0B0D14"/>
+  <path d="M32 33.5 L32 44" stroke="#0B0D14" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M50 9 Q50 13 54 13 Q50 13 50 17 Q50 13 46 13 Q50 13 50 9 Z" fill="#FDE047"/>
+</svg>

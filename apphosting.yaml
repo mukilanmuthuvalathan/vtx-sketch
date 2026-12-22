@@ -1,0 +1,8 @@
+runConfig:
+  cpu: 2
+  memoryMiB: 2048
+  concurrency: 40
+  maxInstances: 4
+env:
+  - variable: NODE_ENV
+    value: production

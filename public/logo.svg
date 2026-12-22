@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <clipPath id="badgeClip">
+      <rect x="20" y="20" width="472" height="472" rx="116"/>
+    </clipPath>
+    <linearGradient id="bgGrad" x1="32" y1="24" x2="480" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2233"/>
+      <stop offset="55%" stop-color="#0F121B"/>
+      <stop offset="100%" stop-color="#090B11"/>
+    </linearGradient>
+    <radialGradient id="amberHalo" cx="0.78" cy="0.22" r="0.55">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cyanHalo" cx="0.22" cy="0.82" r="0.52">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldGrad" x1="100" y1="90" x2="310" y2="370" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="45%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+    <linearGradient id="swooshGrad" x1="90" y1="365" x2="425" y2="305" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Clipped obsidian badge with smooth ambient glow -->
+  <g clip-path="url(#badgeClip)">
+    <rect x="20" y="20" width="472" height="472" fill="url(#bgGrad)"/>
+    <rect x="20" y="20" width="472" height="472" fill="url(#amberHalo)"/>
+    <rect x="20" y="20" width="472" height="472" fill="url(#cyanHalo)"/>
+  </g>
+  <rect x="24" y="24" width="464" height="464" rx="112" stroke="url(#goldGrad)" stroke-opacity="0.45" stroke-width="6"/>
+
+  <!-- Hand-drawn glowing ink swoosh -->
+  <path d="M92 362 C172 414, 340 408, 422 308" stroke="url(#swooshGrad)" stroke-width="18" stroke-linecap="round"/>
+
+  <!-- Unified V + Fountain Pen Nib Monogram -->
+  <!-- Left wing (gold) -->
+  <path d="M114 128 L256 364 L256 266 L190 128 Z" fill="url(#goldGrad)" filter="url(#softGlow)"/>
+  <!-- Right wing (crisp chalk white) -->
+  <path d="M398 128 L256 364 L256 266 L322 128 Z" fill="#F8FAFC"/>
+  <!-- Fountain pen nib breather hole & slit -->
+  <circle cx="256" cy="248" r="16" fill="#0F121B"/>
+  <path d="M256 264 L256 334" stroke="#0F121B" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Sparkles -->
+  <path d="M402 96 Q402 120 426 120 Q402 120 402 144 Q402 120 378 120 Q402 120 402 96 Z" fill="#FDE047"/>
+  <path d="M120 294 Q120 308 134 308 Q120 308 120 322 Q120 308 106 308 Q120 308 120 294 Z" fill="#38BDF8"/>
+
+  <!-- Crisp VTX wordmark -->
+  <text x="256" y="446" text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-weight="900" font-size="44" letter-spacing="12" fill="#F8FAFC">VTX</text>
+</svg>

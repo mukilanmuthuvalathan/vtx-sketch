@@ -1,0 +1,22 @@
+{
+  "name": "VTX Sketch — Story Prompt Video Studio",
+  "short_name": "VTX Sketch",
+  "description": "Hand-drawn sketch & kinetic caption story video editor with 210+ visuals and MP4 export.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c0d11",
+  "theme_color": "#f59e0b",
+  "icons": [
+    {
+      "src": "/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "64x64",
+      "type": "image/svg+xml"
+    }
+  ]
+}
