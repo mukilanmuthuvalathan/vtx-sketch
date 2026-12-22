@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <a href="https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fmukilanmuthuvalathan%2Fvtx-sketch&project-name=vtx-sketch">
+    <img src="https://vercel.com/button" alt="Deploy with Vercel" />
+  </a>
+  &nbsp;&nbsp;
   <a href="https://deploy.cloud.run/?git_repo=https://github.com/mukilanmuthuvalathan/vtx-sketch">
     <img src="https://deploy.cloud.run/button.svg" alt="Run on Google Cloud" />
   </a>

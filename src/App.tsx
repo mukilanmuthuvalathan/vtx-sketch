@@ -28,6 +28,21 @@ import { PromptModal } from './components/PromptModal';
 import { ExportModal } from './components/ExportModal';
 
 const AI_SETTINGS_KEY = 'storysketch_ai_settings_v1';
+const LOCAL_PROJECTS_KEY = 'vtx_sketch_projects_v1';
+
+function readLocalProjects(): Record<string, StoryProject> {
+  try {
+    const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return {};
+}
+
+function writeLocalProjects(map: Record<string, StoryProject>) {
+  try {
+    localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(map));
+  } catch {}
+}
 
 function loadAISettings(): AISettings {
   try {
@@ -106,15 +121,28 @@ export default function App() {
     });
   }, [project]);
 
-  // Check backend health (FFmpeg status & saved projects)
+  // Check backend health (FFmpeg status & saved projects, with localStorage fallback for Vercel)
   const refreshSavedProjects = useCallback(async () => {
     try {
       const res = await fetch('/api/projects');
       if (res.ok) {
         const data = await res.json();
-        setSavedProjects(data.projects || []);
+        if (Array.isArray(data.projects)) {
+          setSavedProjects(data.projects);
+          return;
+        }
       }
     } catch {}
+    const localMap = readLocalProjects();
+    const summaries: SavedProjectSummary[] = Object.values(localMap)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        updatedAt: p.updatedAt || Date.now(),
+        sceneCount: p.scenes?.length || 0,
+      }))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    setSavedProjects(summaries);
   }, []);
 
   useEffect(() => {
@@ -511,7 +539,8 @@ export default function App() {
           voiceMsg = ` + ${vo.totalDuration}s offline voiceover`;
         }
       } catch {
-        voiceMsg = ' (voiceover skipped — click Auto Voiceover to retry)';
+        audioPatch = { enableTtsPreview: true };
+        voiceMsg = ' + built-in browser voiceover';
       } finally {
         setGeneratingVoice(false);
       }
@@ -636,29 +665,50 @@ export default function App() {
   };
 
   const handleSaveProject = async () => {
-    const res = await fetch('/api/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(project),
-    });
-    if (!res.ok) throw new Error('Save failed');
+    try {
+      const res = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(project),
+      });
+      if (res.ok) {
+        await refreshSavedProjects();
+        showToast('Project saved to workspace disk');
+        return;
+      }
+    } catch {}
+    const map = readLocalProjects();
+    map[project.id] = { ...project, updatedAt: Date.now() };
+    writeLocalProjects(map);
     await refreshSavedProjects();
-    showToast('Project saved to workspace disk');
+    showToast('Project saved in browser storage');
   };
 
   const handleLoadProject = async (id: string) => {
-    const res = await fetch(`/api/projects/${encodeURIComponent(id)}`);
-    if (!res.ok) return;
-    const loaded: StoryProject = await res.json();
+    let loaded: StoryProject | null = null;
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(id)}`);
+      if (res.ok) loaded = await res.json();
+    } catch {}
+    if (!loaded) {
+      const map = readLocalProjects();
+      loaded = map[id] || null;
+    }
+    if (!loaded) return;
     setIsPlaying(false);
-    commitProject(() => loaded);
+    commitProject(() => loaded!);
     setSelectedSceneId(loaded.scenes[0]?.id ?? null);
-    setCurrentTime(0);
+    setCurrentTime(Math.min((loaded.scenes[0]?.duration ?? 4) * 0.62, 2.4));
     showToast(`Loaded "${loaded.name}"`);
   };
 
   const handleDeleteProject = async (id: string) => {
-    await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    try {
+      await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch {}
+    const map = readLocalProjects();
+    delete map[id];
+    writeLocalProjects(map);
     await refreshSavedProjects();
   };
 
@@ -700,8 +750,17 @@ export default function App() {
         showToast(
           `Offline voiceover ready (${vo.totalDuration}s) & synced to ${project.scenes.length} scenes!`
         );
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Offline voiceover failed');
+      } catch {
+        // On static hosting (e.g. Vercel), seamlessly fall back to built-in browser speechSynthesis TTS (zero API)
+        commitProject((prev) => ({
+          ...prev,
+          audio: {
+            ...prev.audio,
+            enableTtsPreview: true,
+          },
+        }));
+        setInspectorTab('audio');
+        showToast('Enabled built-in browser voiceover (Press Play to listen — zero API needed!)');
       } finally {
         setGeneratingVoice(false);
       }
