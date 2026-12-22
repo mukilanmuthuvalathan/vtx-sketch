@@ -29,9 +29,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   mediaCache,
   ffmpegReady,
 }) => {
-  const [format, setFormat] = useState<ExportOptions['format']>(ffmpegReady ? 'mp4' : 'webm');
-  const [resolution, setResolution] = useState<ExportOptions['resolution']>('1080p');
-  const [fps, setFps] = useState<ExportOptions['fps']>(30);
+  const [format, setFormat] = useState<ExportOptions['format']>('mp4');
+  const [resolution, setResolution] = useState<ExportOptions['resolution']>('4k');
+  const [fps, setFps] = useState<ExportOptions['fps']>(60);
   const [includeAudio, setIncludeAudio] = useState(true);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -40,14 +40,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   if (!isOpen) return null;
 
   const totalSec = getTotalDuration(project);
-  const dims =
-    project.aspectRatio === '9:16'
-      ? resolution === '1080p'
-        ? '1080 × 1920'
-        : '720 × 1280'
-      : resolution === '1080p'
-      ? '1920 × 1080'
-      : '1280 × 720';
+  const resMap: Record<ExportOptions['resolution'], [number, number]> = {
+    '4k': [3840, 2160],
+    '1440p': [2560, 1440],
+    '1080p': [1920, 1080],
+    '720p': [1280, 720],
+  };
+  const [rw, rh] = resMap[resolution];
+  const dims = project.aspectRatio === '9:16' ? `${rh} × ${rw}` : `${rw} × ${rh}`;
 
   const handleStart = async () => {
     setExporting(true);
@@ -61,7 +61,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         { format, resolution, fps, includeAudio },
         mediaCache,
         (p) => setProgress(p),
-        controller.signal
+        controller.signal,
+        ffmpegReady
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Export failed';
@@ -92,7 +93,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <div>
               <h2 className="text-sm font-bold text-white">Export Story Video</h2>
               <p className="text-[11px] text-zinc-400">
-                {project.scenes.length} scenes • {totalSec.toFixed(1)}s • {dims}
+                {project.scenes.length} scenes • {totalSec.toFixed(1)}s • {dims} @ {fps}fps
               </p>
             </div>
           </div>
@@ -111,9 +112,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               {
                 id: 'mp4' as const,
                 label: 'MP4 Video (H.264)',
-                sub: ffmpegReady ? 'YouTube-ready via FFmpeg' : 'Requires local server',
+                sub: ffmpegReady ? '4K 60–120fps via FFmpeg' : 'Direct browser MP4 capture',
                 icon: Film,
-                disabled: !ffmpegReady,
+                disabled: false,
               },
               {
                 id: 'webm' as const,
@@ -161,32 +162,80 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
           {/* Video quality controls */}
           {(format === 'mp4' || format === 'webm') && (
-            <div className="grid grid-cols-2 gap-3 bg-[#0d0f15] p-3.5 rounded-xl border border-white/10">
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Resolution</label>
-                <select
-                  disabled={exporting}
-                  value={resolution}
-                  onChange={(e) => setResolution(e.target.value as '1080p' | '720p')}
-                  className="w-full rounded-lg bg-[#171b25] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-100"
-                >
-                  <option value="1080p">Full HD 1080p</option>
-                  <option value="720p">HD 720p (Faster)</option>
-                </select>
+            <div className="space-y-3 bg-[#0d0f15] p-3.5 rounded-xl border border-white/10">
+              {/* Quick Quality Presets */}
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <span className="text-[10px] font-semibold text-zinc-400 uppercase">Quick Presets</span>
+                <div className="flex items-center gap-1">
+                  {[
+                    { label: '4K 120fps', r: '4k' as const, f: 120 as const },
+                    { label: '4K 60fps', r: '4k' as const, f: 60 as const },
+                    { label: '2K 60fps', r: '1440p' as const, f: 60 as const },
+                    { label: '1080p 60fps', r: '1080p' as const, f: 60 as const },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      disabled={exporting}
+                      onClick={() => {
+                        setResolution(preset.r);
+                        setFps(preset.f);
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
+                        resolution === preset.r && fps === preset.f
+                          ? 'bg-amber-400 text-zinc-950'
+                          : 'bg-[#171b25] text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Frame Rate</label>
-                <select
-                  disabled={exporting}
-                  value={fps}
-                  onChange={(e) => setFps(Number(e.target.value) as 30 | 24)}
-                  className="w-full rounded-lg bg-[#171b25] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-100"
-                >
-                  <option value={30}>30 FPS (Smooth)</option>
-                  <option value={24}>24 FPS (Cinematic)</option>
-                </select>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">Resolution</label>
+                  <select
+                    disabled={exporting}
+                    value={resolution}
+                    onChange={(e) =>
+                      setResolution(e.target.value as ExportOptions['resolution'])
+                    }
+                    className="w-full rounded-lg bg-[#171b25] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-100"
+                  >
+                    <option value="4k">4K Ultra HD (2160p)</option>
+                    <option value="1440p">2K QHD (1440p)</option>
+                    <option value="1080p">Full HD (1080p)</option>
+                    <option value="720p">HD (720p Faster)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">Frame Rate (FPS)</label>
+                  <select
+                    disabled={exporting}
+                    value={fps}
+                    onChange={(e) =>
+                      setFps(Number(e.target.value) as ExportOptions['fps'])
+                    }
+                    className="w-full rounded-lg bg-[#171b25] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-100"
+                  >
+                    <option value={120}>120 FPS (Ultra Smooth)</option>
+                    <option value={90}>90 FPS (High Motion)</option>
+                    <option value={60}>60 FPS (YouTube 60fps)</option>
+                    <option value={30}>30 FPS (Standard)</option>
+                    <option value={24}>24 FPS (Cinematic)</option>
+                  </select>
+                </div>
               </div>
-              <label className="col-span-2 flex items-center gap-2 text-xs text-zinc-300 cursor-pointer pt-1">
+
+              {fps > 60 && ffmpegReady && format === 'mp4' && (
+                <div className="text-[11px] text-amber-300/90 bg-amber-400/10 border border-amber-400/25 rounded-lg px-2.5 py-1.5">
+                  True {fps}fps precision mode: captures 2× frames cleanly and encodes native {resolution.toUpperCase()} {fps}fps H.264 MP4 via FFmpeg.
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer pt-0.5">
                 <input
                   type="checkbox"
                   disabled={exporting}

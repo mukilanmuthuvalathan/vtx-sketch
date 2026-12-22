@@ -103,7 +103,7 @@ export interface AISettings {
 
 export interface ExportOptions {
   format: 'mp4' | 'webm' | 'srt' | 'json';
-  resolution: '1080p' | '720p';
-  fps: 30 | 24;
+  resolution: '4k' | '1440p' | '1080p' | '720p';
+  fps: 24 | 30 | 60 | 90 | 120;
   includeAudio: boolean;
 }

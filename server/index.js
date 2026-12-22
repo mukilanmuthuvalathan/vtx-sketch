@@ -58,7 +58,7 @@ const upload = multer({
 
 const exportUpload = multer({
   dest: EXPORTS_DIR,
-  limits: { fileSize: 500 * 1024 * 1024 },
+  limits: { fileSize: 1500 * 1024 * 1024 }, // Up to 1.5 GB for 4K 120fps captures
 });
 
 // Health check
@@ -171,7 +171,7 @@ app.delete('/api/projects/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-// Transcode recorded WebM stream to YouTube-ready H.264 / AAC MP4 via FFmpeg
+// Transcode recorded stream to YouTube-ready 720p–4K 24–120fps H.264 / AAC MP4 via FFmpeg
 app.post('/api/export/mp4', exportUpload.single('video'), (req, res) => {
   if (!FFMPEG_READY) {
     return res.status(503).json({ error: 'FFmpeg is not installed on PATH' });
@@ -182,35 +182,62 @@ app.post('/api/export/mp4', exportUpload.single('video'), (req, res) => {
 
   const inputPath = req.file.path;
   const rawName = String(req.body.filename || 'vtx_sketch_video').replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const fps = Math.max(15, Math.min(60, Number(req.body.fps) || 30));
+  const fps = Math.max(15, Math.min(120, Number(req.body.fps) || 60));
+  const targetW = Math.max(320, Math.min(3840, Number(req.body.width) || 0));
+  const targetH = Math.max(320, Math.min(3840, Number(req.body.height) || 0));
+  const speedMultiplier = Number(req.body.speedMultiplier) === 2 ? 2 : 1;
   const outFilename = `${rawName}_${Date.now()}.mp4`;
   const outputPath = path.join(EXPORTS_DIR, outFilename);
 
-  // Use H.264 yuv420p + faststart + AAC audio (if audio track present)
-  const args = [
-    '-y',
-    '-i',
-    inputPath,
+  // Optional separate voiceover file (used in 2x high-FPS precision mode so speech stays 1.0x)
+  let externalAudioPath = null;
+  if (typeof req.body.voiceoverUrl === 'string' && req.body.voiceoverUrl.startsWith('/uploads/')) {
+    const safeFile = path.basename(req.body.voiceoverUrl);
+    const candidate = path.join(UPLOADS_DIR, safeFile);
+    if (fs.existsSync(candidate)) {
+      externalAudioPath = candidate;
+    }
+  }
+
+  // Build video filter chain: speed-up PTS if captured at 0.5x for true 90/120fps, then crisp Lanczos scale to exact even dimensions
+  const vfParts = [];
+  if (speedMultiplier === 2) {
+    vfParts.push('setpts=PTS/2');
+  }
+  if (targetW >= 320 && targetH >= 320) {
+    const evenW = Math.floor(targetW / 2) * 2;
+    const evenH = Math.floor(targetH / 2) * 2;
+    vfParts.push(`scale=${evenW}:${evenH}:flags=lanczos`);
+  } else {
+    vfParts.push('scale=trunc(iw/2)*2:trunc(ih/2)*2');
+  }
+
+  const args = ['-y', '-i', inputPath];
+  if (externalAudioPath) {
+    args.push('-i', externalAudioPath, '-map', '0:v:0', '-map', '1:a:0', '-shortest');
+  }
+
+  args.push(
     '-r',
     String(fps),
+    '-vf',
+    vfParts.join(','),
     '-c:v',
     'libx264',
     '-preset',
-    'fast',
+    targetW >= 2560 || fps >= 60 ? 'veryfast' : 'fast',
     '-crf',
-    '20',
+    '17',
     '-pix_fmt',
     'yuv420p',
-    '-vf',
-    'scale=trunc(iw/2)*2:trunc(ih/2)*2',
     '-c:a',
     'aac',
     '-b:a',
-    '192k',
+    '256k',
     '-movflags',
     '+faststart',
-    outputPath,
-  ];
+    outputPath
+  );
 
   const proc = spawn('ffmpeg', args);
   let stderr = '';
