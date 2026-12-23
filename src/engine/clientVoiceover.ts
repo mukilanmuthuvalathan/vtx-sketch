@@ -1,4 +1,107 @@
-import { Scene, VoicePolish } from '../types/story';
+import { OfflineVoiceInfo, Scene, VoicePolish } from '../types/story';
+
+export interface CloudVoiceSpec {
+  id: string;
+  label: string;
+  culture: string;
+  gender: 'Male' | 'Female';
+  lang: string;
+  pitchRate: number; // < 1 deepens into baritone male register
+  bassBoostDb: number;
+  presenceCutDb: number;
+}
+
+export const CLOUD_VOICE_SPECS: CloudVoiceSpec[] = [
+  {
+    id: 'vtx-men-natural',
+    label: 'Men Voice — Natural',
+    culture: 'en-US',
+    gender: 'Male',
+    lang: 'en',
+    pitchRate: 0.86,
+    bassBoostDb: 5.5,
+    presenceCutDb: -2.2,
+  },
+  {
+    id: 'vtx-men-deep',
+    label: 'Men Voice — Deep Storyteller',
+    culture: 'en-US',
+    gender: 'Male',
+    lang: 'en',
+    pitchRate: 0.80,
+    bassBoostDb: 7.0,
+    presenceCutDb: -3.0,
+  },
+  {
+    id: 'vtx-men-uk',
+    label: 'Men Voice — British',
+    culture: 'en-GB',
+    gender: 'Male',
+    lang: 'en-GB',
+    pitchRate: 0.88,
+    bassBoostDb: 4.5,
+    presenceCutDb: -1.8,
+  },
+  {
+    id: 'vtx-men-in',
+    label: 'Men Voice — Indian',
+    culture: 'en-IN',
+    gender: 'Male',
+    lang: 'en-IN',
+    pitchRate: 0.85,
+    bassBoostDb: 5.5,
+    presenceCutDb: -2.2,
+  },
+  {
+    id: 'vtx-women-natural',
+    label: 'Women Voice — Natural',
+    culture: 'en-US',
+    gender: 'Female',
+    lang: 'en',
+    pitchRate: 1.0,
+    bassBoostDb: 1.5,
+    presenceCutDb: 1.2,
+  },
+  {
+    id: 'vtx-women-uk',
+    label: 'Women Voice — British',
+    culture: 'en-GB',
+    gender: 'Female',
+    lang: 'en-GB',
+    pitchRate: 1.0,
+    bassBoostDb: 1.5,
+    presenceCutDb: 1.0,
+  },
+];
+
+export const CLOUD_VOICE_PRESETS: OfflineVoiceInfo[] = CLOUD_VOICE_SPECS.map((v) => ({
+  name: v.label,
+  culture: v.culture,
+  gender: v.gender,
+  description: `${v.label} (${v.gender}, ${v.culture})`,
+}));
+
+function resolveCloudVoice(voiceName?: string): CloudVoiceSpec {
+  if (!voiceName) return CLOUD_VOICE_SPECS[0];
+  const lower = voiceName.toLowerCase();
+  const exact = CLOUD_VOICE_SPECS.find(
+    (v) => v.id === voiceName || v.label.toLowerCase() === lower
+  );
+  if (exact) return exact;
+  if (lower.includes('deep') || lower.includes('david') || lower.includes('male') || lower.includes('men')) {
+    return lower.includes('uk') || lower.includes('british')
+      ? CLOUD_VOICE_SPECS[2]
+      : lower.includes('in') || lower.includes('indian')
+      ? CLOUD_VOICE_SPECS[3]
+      : lower.includes('deep')
+      ? CLOUD_VOICE_SPECS[1]
+      : CLOUD_VOICE_SPECS[0];
+  }
+  if (lower.includes('zira') || lower.includes('female') || lower.includes('women')) {
+    return CLOUD_VOICE_SPECS[4];
+  }
+  return CLOUD_VOICE_SPECS[0];
+}
 
 /**
  * Encodes a mono/stereo Float32Array PCM buffer into a clean standard 16-bit WAV Blob
@@ -102,6 +205,14 @@ export async function generateFullVoiceoverTrack(
   }
 
   // 2. Vercel Serverless `/api/tts` -> decode each scene's real MP3 & stitch into 1 synced WAV!
+  const selectedSpec = resolveCloudVoice(opts?.voiceName);
+  const speedAdjust = 1 + Math.max(-3, Math.min(3, Number(opts?.rate) || 0)) * 0.05;
+  const polishPitch = opts?.polish === 'deep-storyteller' ? 0.96 : 1.0;
+  const effectivePlaybackRate = Math.max(
+    0.72,
+    Math.min(1.3, selectedSpec.pitchRate * polishPitch * speedAdjust)
+  );
+
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -116,7 +227,7 @@ export async function generateFullVoiceoverTrack(
     for (let i = 0; i < scenes.length; i += batchSize) {
       const batch = scenes.slice(i, i + batchSize);
       opts?.onProgress?.(
-        `Synthesizing voiceover (${Math.min(scenes.length, i + batch.length)}/${scenes.length} scenes)...`
+        `Synthesizing ${selectedSpec.label} (${Math.min(scenes.length, i + batch.length)}/${scenes.length} scenes)...`
       );
       await Promise.all(
         batch.map(async (sc, bIdx) => {
@@ -125,7 +236,7 @@ export async function generateFullVoiceoverTrack(
           const r = await fetch('/api/tts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text, lang: 'en' }),
+            body: JSON.stringify({ text, lang: selectedSpec.lang }),
           });
           if (!r.ok) {
             throw new Error(`Voice synthesis failed on scene ${i + bIdx + 1} (HTTP ${r.status})`);
@@ -137,7 +248,7 @@ export async function generateFullVoiceoverTrack(
       );
     }
 
-    // Compute exact timings & resample/stitch all scenes cleanly into a single mono 44.1kHz PCM array
+    // Compute exact timings adjusted for effectivePlaybackRate so every scene stays locked in sync
     const sceneTimings: { id: string; spokenDuration: number; duration: number }[] = [];
     const sceneLayouts: { buffer: AudioBuffer | null; startSample: number; lengthSamples: number }[] = [];
     let totalSamples = 0;
@@ -146,7 +257,7 @@ export async function generateFullVoiceoverTrack(
     for (let i = 0; i < scenes.length; i++) {
       const sc = scenes[i];
       const buf = sceneBuffers[i];
-      const spokenDur = buf ? buf.duration : 0;
+      const spokenDur = buf ? buf.duration / effectivePlaybackRate : 0;
       const finalDur = syncDurations
         ? Number(Math.max(2.4, spokenDur > 0 ? spokenDur + 0.48 : sc.duration).toFixed(2))
         : Number(Math.max(1.5, sc.duration).toFixed(2));
@@ -162,15 +273,31 @@ export async function generateFullVoiceoverTrack(
       totalSamples += lengthSamples;
     }
 
-    // Render onto an OfflineAudioContext for clean sample-rate conversion + gentle loudness normalization
+    // Render onto an OfflineAudioContext with male/female studio vocal EQ + gentle compression
     const offline = new OfflineAudioContext(1, Math.max(sampleRate, totalSamples), sampleRate);
+
+    const lowShelf = offline.createBiquadFilter();
+    lowShelf.type = 'lowshelf';
+    lowShelf.frequency.value = 175;
+    lowShelf.gain.value = selectedSpec.bassBoostDb;
+
+    const midShape = offline.createBiquadFilter();
+    midShape.type = 'peaking';
+    midShape.frequency.value = 2700;
+    midShape.Q.value = 1.1;
+    midShape.gain.value = selectedSpec.presenceCutDb;
+
     const comp = offline.createDynamicsCompressor();
     comp.threshold.value = -18;
     comp.ratio.value = 3;
     comp.attack.value = 0.015;
     comp.release.value = 0.12;
+
     const gain = offline.createGain();
-    gain.gain.value = 1.18;
+    gain.gain.value = 1.16;
+
+    lowShelf.connect(midShape);
+    midShape.connect(comp);
     comp.connect(gain);
     gain.connect(offline.destination);
 
@@ -178,10 +305,11 @@ export async function generateFullVoiceoverTrack(
       if (!item.buffer) continue;
       const src = offline.createBufferSource();
       src.buffer = item.buffer;
-      src.connect(comp);
+      src.playbackRate.value = effectivePlaybackRate;
+      src.connect(lowShelf);
       const startSec = (item.startSample + leadInSamples) / sampleRate;
       const maxDur = Math.max(0.1, (item.lengthSamples - leadInSamples) / sampleRate);
-      src.start(startSec, 0, Math.min(item.buffer.duration, maxDur));
+      src.start(startSec, 0, Math.min(item.buffer.duration / effectivePlaybackRate, maxDur));
     }
 
     const rendered = await offline.startRendering();
@@ -209,8 +337,8 @@ export async function generateFullVoiceoverTrack(
     return {
       url: blobUrl,
       blob: wavBlob,
-      name: `VTX Cloud Voice (${scenes.length} scenes).wav`,
-      voice: 'VTX Narrator (EN)',
+      name: `${selectedSpec.label} (${scenes.length} scenes).wav`,
+      voice: selectedSpec.label,
       totalDuration,
       sceneTimings,
     };

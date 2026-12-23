@@ -20,7 +20,7 @@ import {
 } from './engine/storyDirector';
 import { THEMES } from './engine/themes';
 import { studioAudio } from './engine/audioEngine';
-import { generateFullVoiceoverTrack } from './engine/clientVoiceover';
+import { CLOUD_VOICE_PRESETS, generateFullVoiceoverTrack } from './engine/clientVoiceover';
 import { SavedProjectSummary, TopBar } from './components/TopBar';
 import { CanvasStage } from './components/CanvasStage';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -75,7 +75,7 @@ export default function App() {
   const [ffmpegReady, setFfmpegReady] = useState(false);
   const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
   const [voicePeaks, setVoicePeaks] = useState<number[]>([]);
-  const [offlineVoices, setOfflineVoices] = useState<OfflineVoiceInfo[]>([]);
+  const [offlineVoices, setOfflineVoices] = useState<OfflineVoiceInfo[]>(CLOUD_VOICE_PRESETS);
   const [generatingVoice, setGeneratingVoice] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'story' | 'visuals' | 'audio'>('story');
 
@@ -152,9 +152,11 @@ export default function App() {
       .then((d) => setFfmpegReady(Boolean(d.ffmpeg)))
       .catch(() => setFfmpegReady(false));
     fetch('/api/tts/voices')
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (Array.isArray(d.voices)) setOfflineVoices(d.voices);
+        if (d && Array.isArray(d.voices) && d.voices.length > 0) {
+          setOfflineVoices(d.voices);
+        }
       })
       .catch(() => {});
     refreshSavedProjects();
