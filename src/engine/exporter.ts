@@ -87,30 +87,27 @@ function getTargetDimensions(
 function createSafeMediaRecorder(
   stream: MediaStream,
   wantMp4: boolean,
-  bitrate: number,
-  is4k: boolean
+  bitrate: number
 ): { recorder: MediaRecorder; mimeType: string } {
-  // IMPORTANT: Never use H.264 Level 4.2 (avc1.4d002a) for 4K/2K — Level 4.2 caps at 1080p and corrupts 4K MP4!
-  const mp4Candidates = is4k
-    ? [
-        'video/mp4;codecs=avc1.640034,mp4a.40.2', // High Profile Level 5.2 (4K60)
-        'video/mp4;codecs=avc1.640033,mp4a.40.2', // High Profile Level 5.1 (4K30)
-        'video/mp4;codecs=avc1,mp4a.40.2',
-        'video/mp4',
-      ]
-    : [
-        'video/mp4;codecs=avc1.64002a,mp4a.40.2',
-        'video/mp4;codecs=avc1,mp4a.40.2',
-        'video/mp4',
-      ];
-
-  const webmCandidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
+  // IMPORTANT:
+  // 1. On Windows Chrome/Edge, forcing `mp4a.40.2` (AAC) produces unplayable MP4 atoms, whereas
+  //    generic `'video/mp4'` (native H.264 + Opus in MP4) works cleanly at 720p, 1080p, 1440p, and 4K!
+  // 2. Avoid `vp9` at 4K (returns 0 bytes in Chromium software encoder); `video/mp4` and `vp8` succeed cleanly.
+  const mp4Candidates = [
+    'video/mp4',
+    'video/mp4;codecs=avc1,opus',
+    'video/mp4;codecs=avc1',
   ];
 
-  const ordered = wantMp4 ? [...mp4Candidates, ...webmCandidates] : [...webmCandidates, ...mp4Candidates];
+  const webmCandidates = [
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+    'video/webm;codecs=vp9,opus',
+  ];
+
+  const ordered = wantMp4
+    ? [...mp4Candidates, ...webmCandidates]
+    : [...mp4Candidates, ...webmCandidates];
   const supported = ordered.filter((m) => MediaRecorder.isTypeSupported(m));
 
   for (const mime of supported) {
@@ -239,10 +236,21 @@ export async function exportProjectVideo(
   const canvas = document.createElement('canvas');
   canvas.width = drawW;
   canvas.height = drawH;
+  // Attach offscreen to DOM so Chromium always initializes the H.264 video track reliably on first export
+  canvas.style.cssText =
+    'position:fixed;left:-9999px;top:0;width:320px;height:180px;pointer-events:none;opacity:0.01;';
+  document.body.appendChild(canvas);
   const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) throw new Error('Canvas 2D context unavailable');
+  if (!ctx) {
+    canvas.remove();
+    throw new Error('Canvas 2D context unavailable');
+  }
 
   const totalDuration = Math.max(1, getTotalDuration(project));
+  // Paint frame 0 before capturing stream so the video track has an active initial frame
+  renderProjectFrame(ctx, project, 0, drawW, drawH, mediaCache);
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
   const canvasStream = canvas.captureStream(captureFps);
   const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
@@ -265,12 +273,11 @@ export async function exportProjectVideo(
   }
 
   const combinedStream = new MediaStream(tracks);
-  const wantDirectBrowserMp4 = options.format === 'mp4' && !ffmpegReady;
+  const wantDirectBrowserMp4 = options.format === 'mp4';
   const { recorder, mimeType } = createSafeMediaRecorder(
     combinedStream,
     wantDirectBrowserMp4,
-    bitrate,
-    options.resolution === '4k' || options.resolution === '1440p'
+    bitrate
   );
 
   const chunks: BlobPart[] = [];
@@ -279,14 +286,19 @@ export async function exportProjectVideo(
   };
 
   const stopPromise = new Promise<Blob>((resolve, reject) => {
-    recorder.onerror = () => reject(new Error('Browser video encoder error during recording'));
+    recorder.onerror = () => {
+      cleanupAudioStream?.();
+      canvas.remove();
+      reject(new Error('Browser video encoder error during recording'));
+    };
     recorder.onstop = () => {
       cleanupAudioStream?.();
+      canvas.remove();
       resolve(new Blob(chunks, { type: mimeType }));
     };
   });
 
-  // Render initial frame before starting recorder so frame 0 is never black
+  // Render initial frame & start recorder
   renderProjectFrame(ctx, project, 0, drawW, drawH, mediaCache);
   recorder.start(250);
 
