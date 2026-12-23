@@ -172,104 +172,125 @@ app.delete('/api/projects/:id', (req, res) => {
 });
 
 // Transcode recorded stream to YouTube-ready 720p–4K 24–120fps H.264 / AAC MP4 via FFmpeg
-app.post('/api/export/mp4', exportUpload.single('video'), (req, res) => {
-  if (!FFMPEG_READY) {
-    return res.status(503).json({ error: 'FFmpeg is not installed on PATH' });
-  }
-  if (!req.file) {
-    return res.status(400).json({ error: 'Missing video blob' });
-  }
-
-  const inputPath = req.file.path;
-  const rawName = String(req.body.filename || 'vtx_sketch_video').replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const fps = Math.max(15, Math.min(120, Number(req.body.fps) || 60));
-  const targetW = Math.max(320, Math.min(3840, Number(req.body.width) || 0));
-  const targetH = Math.max(320, Math.min(3840, Number(req.body.height) || 0));
-  const speedMultiplier = Number(req.body.speedMultiplier) === 2 ? 2 : 1;
-  const outFilename = `${rawName}_${Date.now()}.mp4`;
-  const outputPath = path.join(EXPORTS_DIR, outFilename);
-
-  // Optional separate voiceover file (used in 2x high-FPS precision mode so speech stays 1.0x)
-  let externalAudioPath = null;
-  if (typeof req.body.voiceoverUrl === 'string' && req.body.voiceoverUrl.startsWith('/uploads/')) {
-    const safeFile = path.basename(req.body.voiceoverUrl);
-    const candidate = path.join(UPLOADS_DIR, safeFile);
-    if (fs.existsSync(candidate)) {
-      externalAudioPath = candidate;
+app.post(
+  '/api/export/mp4',
+  exportUpload.fields([
+    { name: 'video', maxCount: 1 },
+    { name: 'audio', maxCount: 1 },
+  ]),
+  (req, res) => {
+    if (!FFMPEG_READY) {
+      return res.status(503).json({ error: 'FFmpeg is not installed on PATH' });
     }
-  }
-
-  // Build video filter chain: speed-up PTS if captured at 0.5x for true 90/120fps, then crisp Lanczos scale to exact even dimensions
-  const vfParts = [];
-  if (speedMultiplier === 2) {
-    vfParts.push('setpts=PTS/2');
-  }
-  if (targetW >= 320 && targetH >= 320) {
-    const evenW = Math.floor(targetW / 2) * 2;
-    const evenH = Math.floor(targetH / 2) * 2;
-    vfParts.push(`scale=${evenW}:${evenH}:flags=lanczos`);
-  } else {
-    vfParts.push('scale=trunc(iw/2)*2:trunc(ih/2)*2');
-  }
-
-  const args = ['-y', '-i', inputPath];
-  if (externalAudioPath) {
-    args.push('-i', externalAudioPath, '-map', '0:v:0', '-map', '1:a:0', '-shortest');
-  }
-
-  args.push(
-    '-r',
-    String(fps),
-    '-vf',
-    vfParts.join(','),
-    '-c:v',
-    'libx264',
-    '-preset',
-    targetW >= 2560 || fps >= 60 ? 'veryfast' : 'fast',
-    '-crf',
-    '17',
-    '-pix_fmt',
-    'yuv420p',
-    '-c:a',
-    'aac',
-    '-b:a',
-    '256k',
-    '-movflags',
-    '+faststart',
-    outputPath
-  );
-
-  const proc = spawn('ffmpeg', args);
-  let stderr = '';
-  proc.stderr.on('data', (chunk) => {
-    stderr += chunk.toString();
-  });
-
-  proc.on('close', (code) => {
-    // Clean up temp WebM upload
-    try {
-      fs.unlinkSync(inputPath);
-    } catch {}
-
-    if (code !== 0 || !fs.existsSync(outputPath)) {
-      console.error('FFmpeg error:', stderr.slice(-800));
-      return res.status(500).json({ error: 'FFmpeg transcoding failed', details: stderr.slice(-400) });
+    const files = req.files || {};
+    const videoFile = Array.isArray(files.video) ? files.video[0] : null;
+    const audioFile = Array.isArray(files.audio) ? files.audio[0] : null;
+    if (!videoFile) {
+      return res.status(400).json({ error: 'Missing video blob' });
     }
 
-    res.json({
-      ok: true,
-      filename: outFilename,
-      downloadUrl: `/exports/${outFilename}`,
+    const inputPath = videoFile.path;
+    const rawName = String(req.body.filename || 'vtx_sketch_video').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const fps = Math.max(15, Math.min(120, Number(req.body.fps) || 60));
+    const targetW = Math.max(320, Math.min(3840, Number(req.body.width) || 0));
+    const targetH = Math.max(320, Math.min(3840, Number(req.body.height) || 0));
+    const speedMultiplier = Number(req.body.speedMultiplier) === 2 ? 2 : 1;
+    const outFilename = `${rawName}_${Date.now()}.mp4`;
+    const outputPath = path.join(EXPORTS_DIR, outFilename);
+
+    // Direct voiceover audio (either uploaded blob or existing /uploads/... file) for lossless sync across ALL FPS!
+    let externalAudioPath = audioFile ? audioFile.path : null;
+    if (
+      !externalAudioPath &&
+      typeof req.body.voiceoverUrl === 'string' &&
+      req.body.voiceoverUrl.startsWith('/uploads/')
+    ) {
+      const safeFile = path.basename(req.body.voiceoverUrl);
+      const candidate = path.join(UPLOADS_DIR, safeFile);
+      if (fs.existsSync(candidate)) {
+        externalAudioPath = candidate;
+      }
+    }
+
+    // Build video filter chain: speed-up PTS if captured at 0.5x for true 90/120fps, then crisp Lanczos scale
+    const vfParts = [];
+    if (speedMultiplier === 2) {
+      vfParts.push('setpts=PTS/2');
+    }
+    if (targetW >= 320 && targetH >= 320) {
+      const evenW = Math.floor(targetW / 2) * 2;
+      const evenH = Math.floor(targetH / 2) * 2;
+      vfParts.push(`scale=${evenW}:${evenH}:flags=lanczos`);
+    } else {
+      vfParts.push('scale=trunc(iw/2)*2:trunc(ih/2)*2');
+    }
+
+    const args = ['-y', '-i', inputPath];
+    if (externalAudioPath) {
+      // Pad audio with silence if slightly shorter than video so `-shortest` NEVER cuts off the end of the video!
+      args.push('-i', externalAudioPath, '-map', '0:v:0', '-map', '1:a:0', '-af', 'apad', '-shortest');
+    }
+
+    args.push(
+      '-r',
+      String(fps),
+      '-vf',
+      vfParts.join(','),
+      '-c:v',
+      'libx264',
+      '-preset',
+      targetW >= 2560 || fps >= 60 ? 'veryfast' : 'fast',
+      '-crf',
+      '17',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '256k',
+      '-movflags',
+      '+faststart',
+      outputPath
+    );
+
+    const cleanupTemps = () => {
+      try {
+        fs.unlinkSync(inputPath);
+      } catch {}
+      if (audioFile) {
+        try {
+          fs.unlinkSync(audioFile.path);
+        } catch {}
+      }
+    };
+
+    const proc = spawn('ffmpeg', args);
+    let stderr = '';
+    proc.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
     });
-  });
 
-  proc.on('error', (err) => {
-    try {
-      fs.unlinkSync(inputPath);
-    } catch {}
-    res.status(500).json({ error: String(err) });
-  });
-});
+    proc.on('close', (code) => {
+      cleanupTemps();
+
+      if (code !== 0 || !fs.existsSync(outputPath)) {
+        console.error('FFmpeg error:', stderr.slice(-800));
+        return res.status(500).json({ error: 'FFmpeg transcoding failed', details: stderr.slice(-400) });
+      }
+
+      res.json({
+        ok: true,
+        filename: outFilename,
+        downloadUrl: `/exports/${outFilename}`,
+      });
+    });
+
+    proc.on('error', (err) => {
+      cleanupTemps();
+      res.status(500).json({ error: String(err) });
+    });
+  }
+);
 
 // Serve built client in production mode
 if (fs.existsSync(DIST_DIR)) {

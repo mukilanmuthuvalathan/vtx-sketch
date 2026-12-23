@@ -20,6 +20,7 @@ interface ExportModalProps {
   project: StoryProject;
   mediaCache: MediaCache;
   ffmpegReady: boolean;
+  onProjectUpdated?: (updated: StoryProject) => void;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -28,6 +29,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   project,
   mediaCache,
   ffmpegReady,
+  onProjectUpdated,
 }) => {
   const [format, setFormat] = useState<ExportOptions['format']>('mp4');
   const [resolution, setResolution] = useState<ExportOptions['resolution']>('4k');
@@ -62,7 +64,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         mediaCache,
         (p) => setProgress(p),
         controller.signal,
-        ffmpegReady
+        ffmpegReady,
+        onProjectUpdated
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Export failed';

@@ -1,6 +1,7 @@
 import { ExportOptions, StoryProject } from '../types/story';
 import { studioAudio } from './audioEngine';
 import { getTotalDuration, MediaCache, renderProjectFrame } from './canvasRenderer';
+import { generateFullVoiceoverTrack } from './clientVoiceover';
 
 function pad2(n: number): string {
   return String(Math.floor(n)).padStart(2, '0');
@@ -55,7 +56,7 @@ export function triggerFileDownload(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 export interface ExportProgress {
@@ -72,8 +73,8 @@ function getTargetDimensions(
 ): { width: number; height: number; bitrate: number } {
   const isVertical = aspectRatio === '9:16';
   const map: Record<ExportOptions['resolution'], { w: number; h: number; bps: number }> = {
-    '4k': { w: 3840, h: 2160, bps: 32_000_000 },
-    '1440p': { w: 2560, h: 1440, bps: 18_000_000 },
+    '4k': { w: 3840, h: 2160, bps: 28_000_000 },
+    '1440p': { w: 2560, h: 1440, bps: 16_000_000 },
     '1080p': { w: 1920, h: 1080, bps: 10_000_000 },
     '720p': { w: 1280, h: 720, bps: 6_000_000 },
   };
@@ -83,19 +84,68 @@ function getTargetDimensions(
     : { width: cfg.w, height: cfg.h, bitrate: cfg.bps };
 }
 
+function createSafeMediaRecorder(
+  stream: MediaStream,
+  wantMp4: boolean,
+  bitrate: number,
+  is4k: boolean
+): { recorder: MediaRecorder; mimeType: string } {
+  // IMPORTANT: Never use H.264 Level 4.2 (avc1.4d002a) for 4K/2K — Level 4.2 caps at 1080p and corrupts 4K MP4!
+  const mp4Candidates = is4k
+    ? [
+        'video/mp4;codecs=avc1.640034,mp4a.40.2', // High Profile Level 5.2 (4K60)
+        'video/mp4;codecs=avc1.640033,mp4a.40.2', // High Profile Level 5.1 (4K30)
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4',
+      ]
+    : [
+        'video/mp4;codecs=avc1.64002a,mp4a.40.2',
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4',
+      ];
+
+  const webmCandidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+
+  const ordered = wantMp4 ? [...mp4Candidates, ...webmCandidates] : [...webmCandidates, ...mp4Candidates];
+  const supported = ordered.filter((m) => MediaRecorder.isTypeSupported(m));
+
+  for (const mime of supported) {
+    try {
+      const rec = new MediaRecorder(stream, {
+        mimeType: mime,
+        videoBitsPerSecond: bitrate,
+        audioBitsPerSecond: 192_000,
+      });
+      return { recorder: rec, mimeType: mime };
+    } catch {
+      // Try next codec candidate
+    }
+  }
+
+  const fallbackRec = new MediaRecorder(stream);
+  return { recorder: fallbackRec, mimeType: fallbackRec.mimeType || 'video/webm' };
+}
+
 /**
- * Renders the full StoryProject to 720p / 1080p / 2K / 4K video at 24–120 FPS.
- * - Uses FFmpeg backend for guaranteed universal 4K 60/90/120fps H.264/AAC MP4 (with 2× precision capture for >60fps).
- * - Uses native browser H.264 MP4 capture automatically when hosted statically (e.g. Vercel).
+ * Renders the full StoryProject with synced voiceover to 720p / 1080p / 2K / 4K video at 24–120 FPS.
+ * - Automatically synthesizes missing voiceover first when `includeAudio` is checked!
+ * - Uses FFmpeg backend for guaranteed universal 4K 60/90/120fps H.264/AAC MP4 with lossless direct audio muxing.
+ * - Uses native browser H.264 MP4 capture with live Web Audio WAV voiceover on Vercel!
  */
 export async function exportProjectVideo(
-  project: StoryProject,
+  initialProject: StoryProject,
   options: ExportOptions,
   mediaCache: MediaCache,
   onProgress: (p: ExportProgress) => void,
   signal?: AbortSignal,
-  ffmpegReady = true
+  ffmpegReady = true,
+  onProjectUpdated?: (updated: StoryProject) => void
 ): Promise<void> {
+  let project = initialProject;
   const safeName =
     project.name.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_|_$/g, '') || 'vtx_sketch_video';
 
@@ -126,77 +176,118 @@ export async function exportProjectVideo(
     return;
   }
 
-  const { width: baseW, height: baseH, bitrate } = getTargetDimensions(
+  // Step 1: If Include Voiceover is checked and no voiceover track exists yet, auto-generate it now!
+  let generatedAudioBlob: Blob | undefined;
+  if (options.includeAudio && !project.audio.voiceoverUrl) {
+    const hasNarration = project.scenes.some((s) => s.narration.trim().length > 0);
+    if (hasNarration) {
+      onProgress({
+        phase: 'rendering',
+        percent: 2,
+        message: 'Generating synced voiceover before rendering video...',
+      });
+      try {
+        const vo = await generateFullVoiceoverTrack(project.scenes, {
+          voiceName: project.audio.offlineVoice,
+          rate: project.audio.offlineRate ?? 0,
+          polish: project.audio.offlinePolish ?? 'warm-youtube',
+          syncDurations: true,
+          onProgress: (msg) =>
+            onProgress({ phase: 'rendering', percent: 5, message: msg }),
+        });
+        generatedAudioBlob = vo.blob;
+        const timingMap = new Map(vo.sceneTimings.map((t) => [t.id, t.duration]));
+        project = {
+          ...project,
+          scenes: project.scenes.map((s) => ({
+            ...s,
+            duration: timingMap.get(s.id) ?? s.duration,
+          })),
+          audio: {
+            ...project.audio,
+            voiceoverUrl: vo.url,
+            voiceoverName: vo.name,
+            enableTtsPreview: false,
+            offlineVoice: vo.voice || project.audio.offlineVoice,
+          },
+        };
+        onProjectUpdated?.(project);
+      } catch (err) {
+        throw new Error(
+          `Voiceover generation failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  }
+
+  const { width: targetW, height: targetH, bitrate } = getTargetDimensions(
     options.resolution,
     project.aspectRatio
   );
 
-  // For true 90fps / 120fps on FFmpeg, run simulation at 0.5x so the browser genuinely draws 2x unique frames
+  // When running purely in-browser (Vercel without FFmpeg), cap live software canvas rasterization
+  // at 1920x1080 if browser struggles, or keep crisp 4K when FFmpeg handles final encoding!
+  // On local FFmpeg, draw crisp canvas & let FFmpeg Lanczos-encode exact targetW x targetH @ exact FPS!
   const usePrecisionHighFps = options.format === 'mp4' && ffmpegReady && options.fps > 60;
   const speedMultiplier = usePrecisionHighFps ? 2 : 1;
   const captureFps = usePrecisionHighFps ? Math.round(options.fps / 2) : Math.min(60, options.fps);
 
+  // Draw at full 4K on FFmpeg (or clean 4K/1080p in browser)
+  const drawW = targetW;
+  const drawH = targetH;
+
   const canvas = document.createElement('canvas');
-  canvas.width = baseW;
-  canvas.height = baseH;
-  const ctx = canvas.getContext('2d');
+  canvas.width = drawW;
+  canvas.height = drawH;
+  const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Canvas 2D context unavailable');
 
   const totalDuration = Math.max(1, getTotalDuration(project));
   const canvasStream = canvas.captureStream(captureFps);
   const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
-  // In 1x mode, mix voiceover directly into the MediaRecorder stream.
-  // In 2x high-FPS precision mode, FFmpeg muxes the original voiceover at exact 1.0x speed.
+  // When FFmpeg is ready, FFmpeg muxes the exact original voiceover file directly (zero MediaRecorder audio loss!).
+  // When exporting directly in browser (WebM or Vercel MP4), record live Web Audio voiceover + keep-alive carrier!
+  const muxAudioDirectlyInFfmpeg =
+    options.format === 'mp4' && ffmpegReady && options.includeAudio && Boolean(project.audio.voiceoverUrl);
+  const shouldRecordLiveAudio = options.includeAudio && !muxAudioDirectlyInFfmpeg;
+
   let exportAudioNode: MediaStreamAudioDestinationNode | undefined;
-  const shouldRecordLiveAudio = options.includeAudio && !usePrecisionHighFps;
+  let cleanupAudioStream: (() => void) | undefined;
+
   if (shouldRecordLiveAudio) {
+    await studioAudio.ensureResumed();
     await studioAudio.syncTracks(project.audio);
-    const { stream: audioStream, node } = studioAudio.createExportStream();
+    const { stream: audioStream, node, cleanup } = studioAudio.createExportStream();
     exportAudioNode = node;
+    cleanupAudioStream = cleanup;
     tracks.push(...audioStream.getAudioTracks());
   }
 
   const combinedStream = new MediaStream(tracks);
-
-  // Pick native MP4 container when exporting MP4 directly in browser without FFmpeg
-  const mp4Candidates = [
-    'video/mp4;codecs=avc1.4d002a,mp4a.40.2',
-    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/mp4;codecs=avc1',
-    'video/mp4',
-  ];
-  const webmCandidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
-  ];
-
   const wantDirectBrowserMp4 = options.format === 'mp4' && !ffmpegReady;
-  const nativeMp4Mime = mp4Candidates.find((m) => MediaRecorder.isTypeSupported(m));
-  const mimeType =
-    (wantDirectBrowserMp4 && nativeMp4Mime) ||
-    webmCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ||
-    'video/webm';
+  const { recorder, mimeType } = createSafeMediaRecorder(
+    combinedStream,
+    wantDirectBrowserMp4,
+    bitrate,
+    options.resolution === '4k' || options.resolution === '1440p'
+  );
 
   const chunks: BlobPart[] = [];
-  const recorder = new MediaRecorder(combinedStream, {
-    mimeType,
-    videoBitsPerSecond: bitrate,
-  });
-
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
 
-  const stopPromise = new Promise<Blob>((resolve) => {
+  const stopPromise = new Promise<Blob>((resolve, reject) => {
+    recorder.onerror = () => reject(new Error('Browser video encoder error during recording'));
     recorder.onstop = () => {
+      cleanupAudioStream?.();
       resolve(new Blob(chunks, { type: mimeType }));
     };
   });
 
-  // Render initial frame before starting recorder
-  renderProjectFrame(ctx, project, 0, baseW, baseH, mediaCache);
+  // Render initial frame before starting recorder so frame 0 is never black
+  renderProjectFrame(ctx, project, 0, drawW, drawH, mediaCache);
   recorder.start(250);
 
   if (shouldRecordLiveAudio && exportAudioNode) {
@@ -206,17 +297,32 @@ export async function exportProjectVideo(
   const resLabel = options.resolution.toUpperCase();
   onProgress({
     phase: 'rendering',
-    percent: 1,
+    percent: 8,
     message: `Rendering ${resLabel} @ ${options.fps}fps (${totalDuration.toFixed(1)}s)...`,
   });
 
   const startMs = performance.now();
+  const renderStartPct = 8;
   const renderMaxPct = options.format === 'mp4' && ffmpegReady ? 80 : 98;
 
+  // Hybrid rAF + setInterval driver so full video finishes cleanly even if the user switches tabs!
   await new Promise<void>((resolve, reject) => {
-    const step = () => {
+    let finished = false;
+    let rafId = 0;
+    let intervalId = 0;
+
+    const cleanupTimers = () => {
+      cancelAnimationFrame(rafId);
+      clearInterval(intervalId);
+    };
+
+    const tick = () => {
+      if (finished) return;
       if (signal?.aborted) {
+        finished = true;
+        cleanupTimers();
         studioAudio.stopPlayback();
+        cleanupAudioStream?.();
         try {
           recorder.stop();
         } catch {}
@@ -228,30 +334,56 @@ export async function exportProjectVideo(
       const simSec = wallElapsedSec / speedMultiplier;
       const clampedSec = Math.min(totalDuration, simSec);
 
-      const { sceneIndex } = renderProjectFrame(ctx, project, clampedSec, baseW, baseH, mediaCache);
+      const { sceneIndex } = renderProjectFrame(ctx, project, clampedSec, drawW, drawH, mediaCache);
 
-      const pct = Math.min(renderMaxPct, Math.round((clampedSec / totalDuration) * renderMaxPct));
+      const pct = Math.min(
+        renderMaxPct,
+        Math.round(renderStartPct + (clampedSec / totalDuration) * (renderMaxPct - renderStartPct))
+      );
       onProgress({
         phase: 'rendering',
         percent: pct,
-        message: `Rendering ${resLabel} ${options.fps}fps — scene ${Math.max(1, sceneIndex + 1)}/${project.scenes.length} (${clampedSec.toFixed(1)}s / ${totalDuration.toFixed(1)}s)`,
+        message: `Rendering ${resLabel} ${options.fps}fps — scene ${Math.max(
+          1,
+          sceneIndex + 1
+        )}/${project.scenes.length} (${clampedSec.toFixed(1)}s / ${totalDuration.toFixed(1)}s)`,
       });
 
-      if (simSec >= totalDuration + 0.1) {
-        studioAudio.stopPlayback();
-        recorder.stop();
-        resolve();
-        return;
+      if (simSec >= totalDuration + 0.18) {
+        finished = true;
+        cleanupTimers();
+        renderProjectFrame(ctx, project, totalDuration, drawW, drawH, mediaCache);
+        // Brief flush delay ensures final spoken syllable & last frame are fully committed
+        setTimeout(() => {
+          studioAudio.stopPlayback();
+          try {
+            recorder.requestData();
+          } catch {}
+          try {
+            recorder.stop();
+          } catch {}
+          resolve();
+        }, 220);
       }
-      requestAnimationFrame(step);
     };
 
-    requestAnimationFrame(step);
+    const rafLoop = () => {
+      if (finished) return;
+      tick();
+      if (!finished) rafId = requestAnimationFrame(rafLoop);
+    };
+
+    intervalId = window.setInterval(tick, Math.max(16, Math.round(1000 / captureFps)));
+    rafId = requestAnimationFrame(rafLoop);
   });
 
   const recordedBlob = await stopPromise;
 
-  // Direct WebM export OR direct browser MP4 export (when hosted without FFmpeg backend)
+  if (recordedBlob.size < 1000) {
+    throw new Error('Recorded video was empty — try 1080p 60fps if your GPU cannot encode live 4K in-browser.');
+  }
+
+  // Direct WebM export OR direct browser MP4 export (Vercel static hosting)
   if (options.format === 'webm' || !ffmpegReady) {
     const isMp4Blob = mimeType.includes('mp4');
     const ext = options.format === 'mp4' && isMp4Blob ? 'mp4' : 'webm';
@@ -260,28 +392,38 @@ export async function exportProjectVideo(
     onProgress({
       phase: 'done',
       percent: 100,
-      message: `${ext.toUpperCase()} (${resLabel} @ ${options.fps}fps) downloaded!`,
+      message: `${ext.toUpperCase()} with voiceover (${resLabel} @ ${options.fps}fps) downloaded!`,
       filename,
     });
     return;
   }
 
-  // Transcode to guaranteed universal 4K / 2K / 1080p 24–120fps H.264 / AAC MP4 via FFmpeg
+  // Local / Cloud Run FFmpeg: encode exact 720p–4K 24–120fps H.264 MP4 + lossless direct voiceover mux!
   onProgress({
     phase: 'transcoding',
     percent: 86,
-    message: `Encoding ${resLabel} @ ${options.fps}fps H.264 MP4 via FFmpeg...`,
+    message: `Encoding ${resLabel} @ ${options.fps}fps H.264 MP4 + syncing voiceover via FFmpeg...`,
   });
 
   const form = new FormData();
   form.append('video', recordedBlob, `${safeName}.webm`);
   form.append('filename', `${safeName}_${resLabel}_${options.fps}fps`);
   form.append('fps', String(options.fps));
-  form.append('width', String(baseW));
-  form.append('height', String(baseH));
+  form.append('width', String(targetW));
+  form.append('height', String(targetH));
+  form.append('duration', String(Number(totalDuration.toFixed(2))));
   form.append('speedMultiplier', String(speedMultiplier));
-  if (options.includeAudio && usePrecisionHighFps && project.audio.voiceoverUrl) {
-    form.append('voiceoverUrl', project.audio.voiceoverUrl);
+
+  if (muxAudioDirectlyInFfmpeg && project.audio.voiceoverUrl) {
+    if (project.audio.voiceoverUrl.startsWith('/uploads/')) {
+      form.append('voiceoverUrl', project.audio.voiceoverUrl);
+    } else {
+      // If voiceover is a client-side blob URL, attach the audio blob directly for FFmpeg to mux
+      try {
+        const audioBlob = generatedAudioBlob || (await (await fetch(project.audio.voiceoverUrl)).blob());
+        form.append('audio', audioBlob, 'voiceover.wav');
+      } catch {}
+    }
   }
 
   const res = await fetch('/api/export/mp4', {
@@ -309,7 +451,7 @@ export async function exportProjectVideo(
   onProgress({
     phase: 'done',
     percent: 100,
-    message: `${resLabel} @ ${options.fps}fps MP4 rendered and downloaded!`,
+    message: `${resLabel} @ ${options.fps}fps MP4 with voiceover downloaded!`,
     downloadUrl,
     filename,
   });

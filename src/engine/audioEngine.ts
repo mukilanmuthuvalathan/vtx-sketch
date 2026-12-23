@@ -31,6 +31,18 @@ export class StudioAudioEngine {
     return this.ctx;
   }
 
+  async ensureResumed(): Promise<AudioContext> {
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    return ctx;
+  }
+
+  hasVoiceBuffer(): boolean {
+    return this.voiceBuffer !== null;
+  }
+
   async loadAudioBuffer(url: string): Promise<{ buffer: AudioBuffer; peaks: number[] }> {
     const ctx = this.ensureContext();
     const res = await fetch(url);
@@ -130,12 +142,35 @@ export class StudioAudioEngine {
   }
 
   /**
-   * Creates a MediaStreamDestination connected to the audio context for recording into exported video.
+   * Creates a MediaStreamDestination with an inaudible keep-alive carrier so Chromium
+   * MediaRecorder always emits continuous audio timestamps across the entire exported video.
    */
-  createExportStream(): { stream: MediaStream; node: MediaStreamAudioDestinationNode } {
+  createExportStream(): {
+    stream: MediaStream;
+    node: MediaStreamAudioDestinationNode;
+    cleanup: () => void;
+  } {
     const ctx = this.ensureContext();
     const dest = ctx.createMediaStreamDestination();
-    return { stream: dest.stream, node: dest };
+
+    // Keep-alive near-silent carrier prevents MediaRecorder audio stalls during pauses
+    const keepOsc = ctx.createOscillator();
+    const keepGain = ctx.createGain();
+    keepOsc.frequency.value = 180;
+    keepGain.gain.value = 0.00001;
+    keepOsc.connect(keepGain);
+    keepGain.connect(dest);
+    keepOsc.start();
+
+    const cleanup = () => {
+      try {
+        keepOsc.stop();
+        keepOsc.disconnect();
+        keepGain.disconnect();
+      } catch {}
+    };
+
+    return { stream: dest.stream, node: dest, cleanup };
   }
 
   private triggerAmbientChord(

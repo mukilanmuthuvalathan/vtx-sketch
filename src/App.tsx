@@ -20,6 +20,7 @@ import {
 } from './engine/storyDirector';
 import { THEMES } from './engine/themes';
 import { studioAudio } from './engine/audioEngine';
+import { generateFullVoiceoverTrack } from './engine/clientVoiceover';
 import { SavedProjectSummary, TopBar } from './components/TopBar';
 import { CanvasStage } from './components/CanvasStage';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -455,25 +456,12 @@ export default function App() {
       audioPatch: Partial<AudioTrackConfig>;
       totalDuration: number;
     } | null> => {
-      const res = await fetch('/api/tts/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scenes: targetScenes.map((s) => ({
-            id: s.id,
-            narration: s.narration,
-            duration: s.duration,
-          })),
-          voiceName: opts?.voiceName ?? project.audio.offlineVoice ?? offlineVoices[0]?.name ?? '',
-          rate: opts?.rate ?? project.audio.offlineRate ?? 0,
-          polish: opts?.polish ?? project.audio.offlinePolish ?? 'warm-youtube',
-          syncDurations: opts?.syncDurations ?? true,
-        }),
+      const data = await generateFullVoiceoverTrack(targetScenes, {
+        voiceName: opts?.voiceName ?? project.audio.offlineVoice ?? offlineVoices[0]?.name ?? '',
+        rate: opts?.rate ?? project.audio.offlineRate ?? 0,
+        polish: opts?.polish ?? project.audio.offlinePolish ?? 'warm-youtube',
+        syncDurations: opts?.syncDurations ?? true,
       });
-      const data = await res.json();
-      if (!res.ok || !data.url) {
-        throw new Error(data.error || 'Voiceover generation failed');
-      }
 
       const timingMap = new Map<string, number>();
       if (Array.isArray(data.sceneTimings)) {
@@ -919,6 +907,7 @@ export default function App() {
         project={project}
         mediaCache={mediaCacheRef.current}
         ffmpegReady={ffmpegReady}
+        onProjectUpdated={(updated) => setProject(updated)}
       />
 
       {/* Toast Notification */}
